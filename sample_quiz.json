@@ -1,0 +1,27 @@
+{
+  "title": "Sample quiz",
+  "seconds": 30,
+  "questions": [
+    {
+      "question": "Which hormone triggers ovulation?",
+      "options": ["FSH", "LH", "Estrogen", "Progesterone"],
+      "answer": "B",
+      "explanation": "The mid-cycle LH surge causes the Graafian follicle to rupture."
+    },
+    {
+      "question": "Number of chromosomes in a human secondary oocyte?",
+      "options": { "A": "46", "B": "23", "C": "92", "D": "44" },
+      "answer": "B"
+    },
+    {
+      "question": "Which structure is shown? (add \"image\": \"https://...\" to send a figure with the question)",
+      "options": ["Morula", "Blastocyst", "Zygote", "Gastrula"],
+      "answer": "Blastocyst"
+    },
+    {
+      "question": "Answer can also be a number: 1 = first option",
+      "options": ["Yes", "No"],
+      "answer": 1
+    }
+  ]
+}
