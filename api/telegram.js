@@ -211,7 +211,7 @@ module.exports = async function handler(req, res) {
 
   const incomingMessage = update.message || update.edited_message || null;
   const incomingText = incomingMessage ? String(incomingMessage.text || incomingMessage.caption || "").trim() : "";
-  const incomingCommand = /^\\/([A-Za-z0-9_]+)/.exec(incomingText);
+  const incomingCommand = /^\/([A-Za-z0-9_]+)/.exec(incomingText);
   console.log("[telegram] update received", {
     updateId: update.update_id ?? null,
     updateTypes: Object.keys(update),
