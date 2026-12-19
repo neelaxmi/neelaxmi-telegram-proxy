@@ -179,6 +179,10 @@ async function runTimer(update, token, done) {
 /* -------------------------------------------------------------- handler */
 
 module.exports = async function handler(req, res) {
+  console.log("[telegram] incoming request", {
+    method: req.method,
+    hasSecretHeader: !!req.headers["x-telegram-bot-api-secret-token"]
+  });
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     return res.status(405).json({ ok: false, error: "Method not allowed" });
@@ -205,11 +209,29 @@ module.exports = async function handler(req, res) {
     return res.status(400).json({ ok: false, error: "Expected a Telegram update object" });
   }
 
+  const incomingMessage = update.message || update.edited_message || null;
+  const incomingText = incomingMessage ? String(incomingMessage.text || incomingMessage.caption || "").trim() : "";
+  const incomingCommand = /^\\/([A-Za-z0-9_]+)/.exec(incomingText);
+  console.log("[telegram] update received", {
+    updateId: update.update_id ?? null,
+    updateTypes: Object.keys(update),
+    chatType: incomingMessage && incomingMessage.chat ? incomingMessage.chat.type : null,
+    messageId: incomingMessage ? incomingMessage.message_id : null,
+    isCommand: !!incomingCommand,
+    command: incomingCommand ? incomingCommand[1].toLowerCase() : null,
+    textLength: incomingText.length
+  });
+
   // Telegram sends a "poll" update on every single vote of a quiz poll. Only the final
   // "poll closed" update matters to the bot, so skip the rest without waking Apps Script.
-  if (update.poll && !update.poll.is_closed) return res.status(200).send("OK");
+  if (update.poll && !update.poll.is_closed) {
+    console.log("[telegram] open poll vote update acknowledged without GAS forwarding");
+    return res.status(200).send("OK");
+  }
 
   // Start forwarding immediately. The timer below runs in parallel with it.
+  const forwardStartedAt = Date.now();
+  console.log("[telegram] forwarding update to Apps Script", { updateId: update.update_id ?? null });
   const forward = fetch(gasWebhookUrl, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -231,6 +253,14 @@ module.exports = async function handler(req, res) {
     // Node's fetch follows the Apps Script ContentService 302 redirect.
     // A 302 changes POST to GET, which is how Google serves the ContentService body.
     const { upstream, responseText } = await forward;
+    console.log("[telegram] Apps Script response received", {
+      updateId: update.update_id ?? null,
+      status: upstream.status,
+      ok: upstream.ok,
+      durationMs: Date.now() - forwardStartedAt,
+      responseLength: responseText.length,
+      redirected: upstream.redirected
+    });
     await timer.catch(() => {});          // make sure the "thinking" message is gone
 
     if (!upstream.ok) {
