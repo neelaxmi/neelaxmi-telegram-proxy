@@ -178,6 +178,15 @@ async function runTimer(update, token, done) {
 
 /* -------------------------------------------------------------- handler */
 
+const fast = require("../lib/fast");
+
+let waitUntil = null;
+try { ({ waitUntil } = require("@vercel/functions")); } catch (_) { /* package missing: we simply wait before answering */ }
+
+function withParam(url, param) {
+  return url + (url.includes("?") ? "&" : "?") + param;
+}
+
 module.exports = async function handler(req, res) {
   console.log("[telegram] incoming request", {
     method: req.method,
@@ -229,56 +238,71 @@ module.exports = async function handler(req, res) {
     return res.status(200).send("OK");
   }
 
-  // Start forwarding immediately. The timer below runs in parallel with it.
-  const forwardStartedAt = Date.now();
-  console.log("[telegram] forwarding update to Apps Script", { updateId: update.update_id ?? null });
-  const forward = fetch(gasWebhookUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(update),
-    redirect: "follow",
-    signal: AbortSignal.timeout(270000)
-  }).then(async (upstream) => ({ upstream, responseText: await upstream.text() }));
-  forward.catch(() => {});               // the real handling is below; this only prevents an early-rejection warning
+  const work = processUpdate(update, gasWebhookUrl);
 
-  let timer = Promise.resolve();
-  const token = process.env.BOT_TOKEN;
-  if (token && process.env.TIMER_ENABLED !== "0") {
-    try {
-      if (await shouldShowTimer(update, token)) timer = runTimer(update, token, forward);
-    } catch (e) { console.error("Timer setup failed:", e); }
-  }
-
-  try {
-    // Node's fetch follows the Apps Script ContentService 302 redirect.
-    // A 302 changes POST to GET, which is how Google serves the ContentService body.
-    const { upstream, responseText } = await forward;
-    console.log("[telegram] Apps Script response received", {
-      updateId: update.update_id ?? null,
-      status: upstream.status,
-      ok: upstream.ok,
-      durationMs: Date.now() - forwardStartedAt,
-      responseLength: responseText.length,
-      redirected: upstream.redirected
-    });
-    await timer.catch(() => {});          // make sure the "thinking" message is gone
-
-    if (!upstream.ok) {
-      console.error("Apps Script upstream returned", upstream.status, responseText.slice(0, 500));
-      return res.status(502).json({ ok: false, error: "Apps Script upstream failed", status: upstream.status });
-    }
-
-    // Apps Script's doPost() returns the literal text "OK".
-    // If Google redirects to a sign-in/permission page, do not falsely acknowledge it.
-    if (!/^\s*OK\s*$/.test(responseText)) {
-      console.error("Unexpected Apps Script response:", responseText.slice(0, 500), "final URL:", upstream.url);
-      return res.status(502).json({ ok: false, error: "Unexpected Apps Script response" });
-    }
-
+  // SPEED: answer Telegram immediately, keep working in the background.
+  // (Set ACK_FIRST=0 to go back to "wait for Apps Script, then answer".)
+  if (process.env.ACK_FIRST !== "0" && typeof waitUntil === "function") {
+    waitUntil(work);
     return res.status(200).send("OK");
-  } catch (error) {
-    await timer.catch(() => {});
-    console.error("Webhook forwarding failed:", error);
-    return res.status(502).json({ ok: false, error: "Could not reach Apps Script" });
   }
+  await work;
+  return res.status(200).send("OK");
 };
+
+/** Forwards the update to Apps Script and (when eligible) answers the doubt right here. Never throws. */
+async function processUpdate(update, gasWebhookUrl) {
+  try {
+    let useFast = false;
+    try { useFast = await fast.isEligible(update); } catch (e) { console.error("fast.isEligible failed:", e); }
+
+    // Apps Script still gets every update (moderation, bans, quizzes, admin...).
+    // For doubts the fast path answers, it is told to skip the AI part.
+    const target = useFast ? withParam(gasWebhookUrl, "skipdoubt=1") : gasWebhookUrl;
+    const forwardStartedAt = Date.now();
+    console.log("[telegram] forwarding update to Apps Script", { updateId: update.update_id ?? null, fastPath: useFast });
+    const forward = fetch(target, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(update),
+      redirect: "follow",
+      signal: AbortSignal.timeout(270000)
+    }).then(async (upstream) => ({ upstream, responseText: await upstream.text() }));
+    forward.catch(() => {}); // handled below; prevents an early-rejection warning
+
+    const jobs = [];
+    if (useFast) {
+      jobs.push(fast.handle(update));
+    } else {
+      // Old behaviour for everything else: live "working Ns" timer while Apps Script is busy.
+      const token = process.env.BOT_TOKEN;
+      if (token && process.env.TIMER_ENABLED !== "0") {
+        try {
+          if (await shouldShowTimer(update, token)) jobs.push(runTimer(update, token, forward));
+        } catch (e) { console.error("Timer setup failed:", e); }
+      }
+    }
+
+    try {
+      const { upstream, responseText } = await forward;
+      console.log("[telegram] Apps Script response received", {
+        updateId: update.update_id ?? null,
+        status: upstream.status,
+        ok: upstream.ok,
+        durationMs: Date.now() - forwardStartedAt,
+        responseLength: responseText.length,
+        redirected: upstream.redirected
+      });
+      if (!upstream.ok) {
+        console.error("Apps Script upstream returned", upstream.status, responseText.slice(0, 500));
+      } else if (!/^\s*OK\s*$/.test(responseText)) {
+        console.error("Unexpected Apps Script response:", responseText.slice(0, 500), "final URL:", upstream.url);
+      }
+    } catch (error) {
+      console.error("Webhook forwarding failed:", error);
+    }
+    await Promise.allSettled(jobs);
+  } catch (e) {
+    console.error("processUpdate crashed:", e);
+  }
+}
