@@ -1,7 +1,14 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "$schema": "https://openapi.vercel.sh",
   "functions": {
     "api/telegram.js": {
+      "maxDuration": 300,
+      "includeFiles": "data/**"
+    },
+    "api/verify.py": {
+      "maxDuration": 30
+    },
+    "api/quiztick.js": {
       "maxDuration": 300
     }
   }
