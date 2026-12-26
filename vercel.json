@@ -1,5 +1,5 @@
 {
-  "$schema": "https://openapi.vercel.sh",
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/telegram.js": {
       "maxDuration": 300,
